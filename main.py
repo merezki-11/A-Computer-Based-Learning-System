@@ -63,6 +63,7 @@ class User(Base):
     full_name = Column(String, nullable=False)
     email = Column(String, unique=True, index=True, nullable=False)
     hashed_password = Column(String, nullable=False)
+    xp = Column(Integer, default=0)  # Tracks the student's earned points
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
@@ -300,6 +301,7 @@ class ProgressUpdateRequest(BaseModel):
 class StudentDashboardResponse(BaseModel):
     user_id: int
     full_name: str
+    total_xp: int  # Tells the frontend the current XP total
     total_modules: int
     completed_modules: int
     in_progress_modules: int
@@ -476,7 +478,7 @@ async def submit_exercise(data: CodeSubmitRequest, db: Session = Depends(get_db)
         result.get("output"), result.get("error"), status_result
     )
 
-    # 4. Save to Database
+    # 4. Save Submission
     submission = CodeSubmission(
         user_id=current_user.id,
         exercise_id=data.exercise_id,
@@ -487,9 +489,22 @@ async def submit_exercise(data: CodeSubmitRequest, db: Session = Depends(get_db)
         is_correct=status_result
     )
     db.add(submission)
+
+    # 5. Award XP and update progress if the answer is correct
+    if status_result == "correct":
+        current_user.xp += 75  # Adds 75 XP to the student's total
+
+        # Sync the Progress table so the dashboard updates
+        prog = db.query(Progress).filter(Progress.user_id == current_user.id, Progress.module_id == exercise.module_id).first()
+        if not prog:
+            prog = Progress(user_id=current_user.id, module_id=exercise.module_id, status="completed", lessons_completed=1)
+            db.add(prog)
+        else:
+            prog.status = "completed"
+            prog.lessons_completed += 1
+
     db.commit()
     db.refresh(submission)
-
     return submission
 
 # --- CODE RUNNER ROUTER (From Code runner.py) ---
@@ -518,6 +533,7 @@ def get_dashboard(db: Session = Depends(get_db), current_user=Depends(get_curren
     return StudentDashboardResponse(
         user_id=current_user.id,
         full_name=current_user.full_name,
+        total_xp=current_user.xp,  # Sends the actual XP from the database
         total_modules=total_modules,
         completed_modules=completed,
         in_progress_modules=in_progress,
